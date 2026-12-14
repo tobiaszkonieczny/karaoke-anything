@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import numpy as np
 import yt_dlp
@@ -81,8 +81,8 @@ def separate_accompaniment(waveform: np.ndarray) -> np.ndarray:
         start = end - OVERLAP_SAMPLES
 
 
-def separate_to_mp3(src: Path, workdir: Path) -> Path:
-    """Run Spleeter on src and return the path of the instrumental MP3."""
+def separate_to_mp3(src: Path, workdir: Path) -> tuple[Path, float]:
+    """Run Spleeter on src. Returns the instrumental MP3 path and the duration in seconds."""
     try:
         waveform, _ = audio_adapter.load(str(src), sample_rate=SAMPLE_RATE)
     except Exception:
@@ -103,15 +103,30 @@ def separate_to_mp3(src: Path, workdir: Path) -> Path:
         check=True,
         capture_output=True,
     )
-    return mp3
+    return mp3, len(waveform) / SAMPLE_RATE
 
 
-def mp3_response(mp3: Path, workdir: Path, filename: str) -> FileResponse:
+def metadata_headers(**fields) -> dict[str, str]:
+    """Track metadata for the backend as X-Track-* headers.
+
+    Values are percent-encoded because HTTP headers cannot carry arbitrary Unicode.
+    """
+    return {
+        f"X-Track-{name.capitalize()}": quote(str(value), safe="")
+        for name, value in fields.items()
+        if value not in (None, "")
+    }
+
+
+def mp3_response(
+    mp3: Path, workdir: Path, filename: str, headers: dict[str, str] | None = None
+) -> FileResponse:
     # Remove the temp directory after the response has been sent
     return FileResponse(
         mp3,
         media_type="audio/mpeg",
         filename=filename,
+        headers=headers,
         background=BackgroundTask(shutil.rmtree, workdir, True),
     )
 
@@ -125,12 +140,14 @@ def separate_instrumental(file: UploadFile = File(...)):
         with src.open("wb") as out_file:
             shutil.copyfileobj(file.file, out_file)
 
-        mp3 = separate_to_mp3(src, workdir)
+        mp3, duration = separate_to_mp3(src, workdir)
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
         raise
 
-    return mp3_response(mp3, workdir, "instrumental.mp3")
+    return mp3_response(
+        mp3, workdir, "instrumental.mp3", metadata_headers(duration=round(duration))
+    )
 
 
 def youtube_video_id(url: str) -> str:
@@ -154,8 +171,8 @@ def youtube_video_id(url: str) -> str:
     return candidate
 
 
-def download_youtube_audio(url: str, workdir: Path) -> tuple[Path, str]:
-    """Download the best audio stream of a YouTube video. Returns (path, title)."""
+def download_youtube_audio(url: str, workdir: Path) -> tuple[Path, dict]:
+    """Download the best audio stream of a YouTube video. Returns (path, yt-dlp info dict)."""
     # Rebuild a plain watch URL so playlist/radio parameters (list=, start_radio=)
     # do not route the link to the playlist extractor
     url = f"https://www.youtube.com/watch?v={youtube_video_id(url)}"
@@ -190,19 +207,30 @@ def download_youtube_audio(url: str, workdir: Path) -> tuple[Path, str]:
 
     if not src.exists():
         raise HTTPException(status_code=500, detail="Download produced no file")
-    return src, info.get("title") or "track"
+    return src, info
 
 
 @app.post("/separate/instrumental/youtube")
 def separate_instrumental_youtube(req: YoutubeRequest):
     workdir = Path(tempfile.mkdtemp(prefix="sep-"))
     try:
-        src, title = download_youtube_audio(req.url.strip(), workdir)
-        mp3 = separate_to_mp3(src, workdir)
+        src, info = download_youtube_audio(req.url.strip(), workdir)
+        mp3, duration = separate_to_mp3(src, workdir)
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
         raise
 
+    title = info.get("title") or "track"
+    # YouTube Music fills artist/track; newer yt-dlp versions also give an "artists" list
+    artist = info.get("artist") or ", ".join(info.get("artists") or [])
+    headers = metadata_headers(
+        title=title,
+        artist=artist,
+        name=info.get("track"),
+        uploader=info.get("uploader") or info.get("channel"),
+        duration=round(info.get("duration") or duration),
+    )
+
     # Strip characters that are invalid in file names on common systems
     safe_title = "".join(c for c in title if c not in '\\/:*?"<>|').strip() or "track"
-    return mp3_response(mp3, workdir, f"{safe_title} - instrumental.mp3")
+    return mp3_response(mp3, workdir, f"{safe_title} - instrumental.mp3", headers)
