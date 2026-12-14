@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/karaoke}
+    username: ${DB_USER:karaoke}
+    password: ${DB_PASSWORD:karaoke}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Schema is owned by Flyway, Hibernate only checks that entities match it
+      ddl-auto: validate
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 51MB
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+app:
+  jwt:
+    # HMAC key for signing tokens, at least 32 characters. Required, no default on purpose.
+    secret: ${JWT_SECRET}
+    ttl: 24h
+  separator:
+    url: ${SEPARATOR_URL:http://localhost:8000}
+    # Separation on CPU can take several minutes
+    read-timeout: 30m
+  processing:
+    enabled: true
+    poll-interval: 2s
+    max-attempts: 3
+    retry-delay: 30s
