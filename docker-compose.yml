@@ -1,4 +1,39 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: karaoke
+      POSTGRES_USER: karaoke
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U karaoke -d karaoke"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Local access for development (IDE, psql)
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/karaoke
+      DB_USER: karaoke
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      SEPARATOR_URL: http://separator:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      separator:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8080:8080"
+
   separator:
     build: ./separator
     restart: unless-stopped
@@ -6,9 +41,10 @@ services:
     mem_limit: 6g
     volumes:
       - spleeter-models:/models
-    # Local testing only
+    # Local access only, for running the backend from an IDE; the frontend goes through the backend
     ports:
       - "127.0.0.1:8000:8000"
 
 volumes:
+  pgdata:
   spleeter-models:
