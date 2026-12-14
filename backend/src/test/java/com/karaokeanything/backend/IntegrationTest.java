@@ -4,6 +4,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import com.karaokeanything.backend.processing.SeparatorClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,10 +12,12 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * Full application against a real Postgres in a container.
+ * Full application against a real Postgres in a container. The separator is mocked,
+ * and the background poller is off so tests drive the worker themselves.
  */
 @SpringBootTest(properties = {
 		"app.jwt.secret=integration-test-secret-integration-test",
@@ -29,6 +32,9 @@ public abstract class IntegrationTest {
 
 	@Autowired
 	protected JdbcTemplate jdbc;
+
+	@MockitoBean
+	protected SeparatorClient separator;
 
 	@BeforeEach
 	void cleanDatabase() {
