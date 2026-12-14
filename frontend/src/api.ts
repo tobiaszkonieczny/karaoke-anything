@@ -1,54 +1,86 @@
-import type { SeparatedTrack } from "./types";
+import type { AuthResponse, Track, User } from "./types";
 
-// Read the file name the server put in Content-Disposition
-function filenameFromResponse(res: Response): string | null {
-  const header = res.headers.get("Content-Disposition") ?? "";
-  const encoded = header.match(/filename\*=utf-8''([^;]+)/i);
-  if (encoded) {
-    try {
-      return decodeURIComponent(encoded[1]);
-    } catch {
-      // fall through to the plain filename
-    }
-  }
-  const plain = header.match(/filename="?([^";]+)"?/i);
-  return plain ? plain[1] : null;
-}
+const TOKEN_KEY = "karaoke.token";
 
-// FastAPI errors come as {"detail": "..."}, show just the message
+// Fired when the server rejects the stored token, so the app can show the login screen
+export const LOGOUT_EVENT = "karaoke:logout";
+
+export const tokenStore = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (token: string) => localStorage.setItem(TOKEN_KEY, token),
+  clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+// The backend sends errors as ProblemDetail: {"title": "...", "detail": "..."}
 async function errorFromResponse(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
   try {
-    const detail: unknown = JSON.parse(text).detail;
-    if (typeof detail === "string") return detail;
-    if (Array.isArray(detail)) return detail.map((d: { msg?: string }) => d.msg).join(", ");
+    const body: { detail?: unknown; title?: unknown } = JSON.parse(text);
+    if (typeof body.detail === "string" && body.detail) return body.detail;
+    if (typeof body.title === "string" && body.title) return body.title;
   } catch {
     // not JSON
   }
   return text || `Server responded with ${res.status}`;
 }
 
-async function toTrack(res: Response, fallbackName: string): Promise<SeparatedTrack> {
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = tokenStore.get();
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const res = await fetch(`/api${path}`, { ...init, headers });
+  if (res.status === 401 && token) {
+    // Expired or invalid token: drop it and go back to the login screen
+    tokenStore.clear();
+    window.dispatchEvent(new Event(LOGOUT_EVENT));
+    throw new Error("Your session has expired, please log in again.");
+  }
   if (!res.ok) throw new Error(await errorFromResponse(res));
-  const filename = filenameFromResponse(res) ?? fallbackName;
-  return { blob: await res.blob(), filename };
+  return res;
 }
 
-export async function separateFile(file: File, signal: AbortSignal): Promise<SeparatedTrack> {
-  const body = new FormData();
-  body.append("file", file);
-  const res = await fetch("/api/separate/instrumental", { method: "POST", body, signal });
-  // The server returns a generic name for uploads, so name the result after the input file
-  const track = await toTrack(res, "instrumental.mp3");
-  return { ...track, filename: `${file.name.replace(/\.[^.]+$/, "")} - instrumental.mp3` };
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await request(path, init);
+  return (await res.json()) as T;
 }
 
-export async function separateYoutube(url: string, signal: AbortSignal): Promise<SeparatedTrack> {
-  const res = await fetch("/api/separate/instrumental/youtube", {
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return requestJson<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: url.trim() }),
-    signal,
+    body: JSON.stringify(body),
   });
-  return toTrack(res, "instrumental.mp3");
+}
+
+export function register(username: string, password: string): Promise<AuthResponse> {
+  return postJson("/auth/register", { username, password });
+}
+
+export function login(username: string, password: string): Promise<AuthResponse> {
+  return postJson("/auth/login", { username, password });
+}
+
+export function me(): Promise<User> {
+  return requestJson("/auth/me");
+}
+
+export function submitYoutube(url: string): Promise<Track> {
+  return postJson("/tracks/youtube", { url: url.trim() });
+}
+
+export function submitFile(file: File): Promise<Track> {
+  const body = new FormData();
+  body.append("file", file);
+  return requestJson("/tracks/upload", { method: "POST", body });
+}
+
+export function listTracks(): Promise<Track[]> {
+  return requestJson("/tracks");
+}
+
+// <audio src> cannot send the Authorization header, so the file is fetched as a blob
+export async function fetchAudio(trackId: string, signal: AbortSignal): Promise<Blob> {
+  const res = await request(`/tracks/${trackId}/audio`, { signal });
+  return res.blob();
 }
